@@ -4,6 +4,7 @@ import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.camera2.CameraManager;
 import android.media.*;
+import android.media.session.MediaController;
 import android.media.session.*;
 import android.os.BatteryManager;
 import android.provider.Settings;
