@@ -2,7 +2,10 @@ package ro.ioscc;
 import android.accessibilityservice.AccessibilityService;
 import android.app.Notification;
 import android.content.*;
-import android.graphics.PixelFormat;
+import android.graphics.*;
+import android.provider.MediaStore;
+import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.camera2.*;
 import android.media.AudioManager;
@@ -29,7 +32,7 @@ public class PanelService extends AccessibilityService {
     getSystemService(CameraManager.class).registerTorchCallback(new CameraManager.TorchCallback() {
       @Override public void onTorchModeChanged(String id, boolean on) { if (id.equals("0")) torch = on; }
     }, h);
-    h.postDelayed(() -> Sh.systemPanel(true), 1500);
+    h.postDelayed(() -> Sh.systemPanel(getSharedPreferences("s", 0).getBoolean("off", true)), 1500);
   }
   @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
   @Override public void onInterrupt() {}
@@ -63,29 +66,109 @@ public class PanelService extends AccessibilityService {
     wm.addView(v, p); edges.add(v);
   }
 
+  boolean busy;
   void show(boolean isNotif) {
-    notif = isNotif; open = null;
-    final float[] y = new float[1];
-    panel = new FrameLayout(this) {
-      @Override public boolean onTouchEvent(MotionEvent e) {
-        if (e.getAction() == 0) y[0] = e.getRawY();
-        if (e.getAction() == 1 && y[0] - e.getRawY() > -dp(10)) close();
-        return true;
+    if (busy) return;
+    busy = true;
+    if (wm.isCrossWindowBlurEnabled()) { open(isNotif, null); return; }
+    takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+      @Override public void onSuccess(ScreenshotResult r) {
+        Bitmap bm = Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
+        r.getHardwareBuffer().close();
+        open(isNotif, bm);
+      }
+      @Override public void onFailure(int code) { open(isNotif, null); }
+    });
+  }
+
+  void open(boolean isNotif, Bitmap shot) {
+    busy = false; notif = isNotif; open = null;
+    panel = new FrameLayout(this);
+    if (shot != null) {
+      ImageView bg = new ImageView(this);
+      bg.setImageBitmap(shot); bg.setScaleType(ImageView.ScaleType.FIT_XY);
+      bg.setRenderEffect(RenderEffect.createBlurEffect(90, 90, Shader.TileMode.CLAMP));
+      panel.addView(bg, new FrameLayout.LayoutParams(-1, -1));
+    }
+    View dim = new View(this); dim.setBackgroundColor(0x66000000);
+    panel.addView(dim, new FrameLayout.LayoutParams(-1, -1));
+    if (!notif) {
+      panel.addView(new Pages(this), new FrameLayout.LayoutParams(-1, -1));
+      WindowManager.LayoutParams wp = params(-1, -1);
+      if (shot == null) { wp.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND; wp.setBlurBehindRadius(dp(45)); }
+      wm.addView(panel, wp);
+      return;
+    }
+    ScrollView s = new ScrollView(this) {
+      float y; boolean atEnd;
+      @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (e.getAction() == 0) { y = e.getRawY(); atEnd = !canScrollVertically(1); }
+        if (e.getAction() == 1 && atEnd && y - e.getRawY() > dp(90)) { PanelService.this.close(); return true; }
+        return super.dispatchTouchEvent(e);
       }
     };
-    panel.setBackgroundColor(0x55000000);
-    ScrollView s = new ScrollView(this);
-    box = new LinearLayout(this); box.setOrientation(1); box.setPadding(dp(20), dp(8), dp(20), dp(40));
+    s.setFillViewport(true);
+    box = new LinearLayout(this); box.setOrientation(1); box.setPadding(dp(14), dp(8), dp(14), dp(20));
     s.addView(box);
-    FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-1, -2); sp.topMargin = dp(48);
+    FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-1, -1);
+    sp.topMargin = dp(48); sp.bottomMargin = notif ? dp(110) : 0;
     panel.addView(s, sp);
+    if (notif) {
+      round("\uD83D\uDD26", Gravity.LEFT, () -> {
+        try { torch = !torch; getSystemService(CameraManager.class).setTorchMode("0", torch); }
+        catch (CameraAccessException e) { torch = false; }
+      });
+      round("\uD83D\uDCF7", Gravity.RIGHT, () -> {
+        close();
+        startActivity(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      });
+    }
+    if (notif) {
+      TextView f = label("\u263E  Focus", 14, -1, true);
+      f.setGravity(Gravity.CENTER); f.setBackground(glass(0x55303040, 20)); jelly(f);
+      f.setOnClickListener(v -> Sh.run("cmd notification set_dnd " + (Settings.Global.getInt(getContentResolver(), "zen_mode", 0) == 0 ? "on" : "off")));
+      FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(100), dp(40), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+      fp.bottomMargin = dp(48); panel.addView(f, fp);
+    }
     WindowManager.LayoutParams p = params(-1, -1);
-    p.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND; p.setBlurBehindRadius(dp(30));
+    if (shot == null) { p.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND; p.setBlurBehindRadius(dp(30)); }
     wm.addView(panel, p);
     fill();
     box.setTranslationY(-dp(200));
     spring(box, DynamicAnimation.TRANSLATION_Y, 0);
   }
+
+  GradientDrawable glass(int color, float radius) {
+    GradientDrawable g = new GradientDrawable();
+    g.setColor(color); g.setCornerRadius(dp(radius)); g.setStroke(dp(1), 0x55FFFFFF);
+    return g;
+  }
+  void jelly(View v) {
+    v.setOnTouchListener((x, e) -> {
+      int a = e.getAction();
+      if (a == 0) { spring(x, DynamicAnimation.SCALE_X, 1.06f); spring(x, DynamicAnimation.SCALE_Y, 0.95f); }
+      if (a == 1 || a == 3) { spring(x, DynamicAnimation.SCALE_X, 1); spring(x, DynamicAnimation.SCALE_Y, 1); }
+      return false;
+    });
+  }
+  TextView label(String text, float size, int color, boolean bold) {
+    TextView t = new TextView(this);
+    t.setText(text); t.setTextSize(size); t.setTextColor(color);
+    if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+    return t;
+  }
+  TextView circle(String text, int size, Runnable r) {
+    TextView t = label(text, size / 2.6f, -1, false);
+    t.setGravity(Gravity.CENTER); t.setBackground(glass(0x55303040, size / 2f));
+    jelly(t); t.setOnClickListener(v -> r.run());
+    return t;
+  }
+  void round(String text, int side, Runnable r) {
+    FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | side);
+    p.setMargins(dp(44), 0, dp(44), dp(40));
+    panel.addView(circle(text, 56, r), p);
+  }
+
   void close() { if (panel != null) { wm.removeView(panel); panel = null; } }
 
   void spring(View v, DynamicAnimation.ViewProperty prop, float to) {
@@ -172,10 +255,17 @@ public class PanelService extends AccessibilityService {
     slider("🔊  Volum", am.getStreamMaxVolume(3), am.getStreamVolume(3), p -> am.setStreamVolume(3, p, 0));
   }
 
+  void clock(String format, float size, int color) {
+    TextClock c = new TextClock(this);
+    c.setFormat12Hour(format); c.setFormat24Hour(format.replace('h', 'H'));
+    c.setTextSize(size); c.setTextColor(color); c.setGravity(Gravity.CENTER); c.setIncludeFontPadding(false);
+    c.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+    add(c);
+  }
+
   void notifications() {
-    TextView clock = new TextClock(this);
-    ((TextClock) clock).setFormat24Hour("EEE d MMM\nHH:mm"); ((TextClock) clock).setFormat12Hour("EEE d MMM\nh:mm");
-    clock.setTextSize(44); clock.setTextColor(-1); clock.setGravity(Gravity.CENTER); add(clock);
+    clock("EEE MMM d", 19, 0xE6FFFFFF);
+    clock("h:mm", 104, 0xCCFFFFFF);
     Map<String, List<StatusBarNotification>> groups = new LinkedHashMap<>();
     if (NotifService.me != null) {
       StatusBarNotification[] all = NotifService.me.getActiveNotifications();
@@ -185,32 +275,61 @@ public class PanelService extends AccessibilityService {
           groups.computeIfAbsent(n.getPackageName(), k -> new ArrayList<>()).add(n);
     }
     if (!groups.containsKey(open)) open = null;
-    add(card("Notification Center                    ✕", false, () -> {
+    LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL);
+    head.addView(label("Notification Center", 22, -1, false), new LinearLayout.LayoutParams(0, -2, 1));
+    head.addView(circle("\u2715", 34, () -> {
       if (NotifService.me == null) return;
       for (Map.Entry<String, List<StatusBarNotification>> g : groups.entrySet())
         if (open == null || open.equals(g.getKey()))
           for (StatusBarNotification n : g.getValue()) if (n.isClearable()) NotifService.me.cancelNotification(n.getKey());
       open = null;
-    }));
+    }), new LinearLayout.LayoutParams(dp(34), dp(34)));
+    add(head);
     for (Map.Entry<String, List<StatusBarNotification>> g : groups.entrySet()) {
       List<StatusBarNotification> l = g.getValue();
-      boolean expanded = g.getKey().equals(open);
-      for (StatusBarNotification n : expanded || l.size() == 1 ? l : l.subList(0, 1)) {
-        Bundle x = n.getNotification().extras;
-        String text = x.getCharSequence(Notification.EXTRA_TITLE, "") + "\n" + x.getCharSequence(Notification.EXTRA_TEXT, "");
-        if (!expanded && l.size() > 1) text += "\n+" + (l.size() - 1) + " notificări";
-        TextView c = card(text, false, () -> {
-          if (l.size() > 1 && !g.getKey().equals(open)) { open = g.getKey(); fill(); return; }
-          try { if (n.getNotification().contentIntent != null) n.getNotification().contentIntent.send(); close(); }
-          catch (Exception e) {}
-        });
-        try {
-          android.graphics.drawable.Drawable ic = getPackageManager().getApplicationIcon(n.getPackageName());
-          ic.setBounds(0, 0, dp(38), dp(38));
-          c.setCompoundDrawables(ic, null, null, null); c.setCompoundDrawablePadding(dp(12));
-        } catch (Exception e) {}
-        add(c);
-      }
+      boolean stacked = l.size() > 1 && !g.getKey().equals(open);
+      for (StatusBarNotification n : stacked ? l.subList(0, 1) : l) item(g.getKey(), n, stacked, l.size());
+    }
+  }
+
+  void item(String pkg, StatusBarNotification n, boolean stacked, int count) {
+    Bundle x = n.getNotification().extras;
+    LinearLayout c = new LinearLayout(this);
+    c.setGravity(Gravity.CENTER_VERTICAL); c.setPadding(dp(12), dp(12), dp(14), dp(12));
+    c.setBackground(glass(0x66505068, 24));
+    FrameLayout icon = new FrameLayout(this);
+    ImageView im = new ImageView(this);
+    try { im.setImageDrawable(getPackageManager().getApplicationIcon(pkg)); } catch (Exception e) {}
+    icon.addView(im, new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM | Gravity.LEFT));
+    if (stacked) {
+      TextView badge = label(String.valueOf(count), 11, 0xFF000000, true);
+      badge.setGravity(Gravity.CENTER); badge.setBackground(glass(0xF2FFFFFF, 9));
+      icon.addView(badge, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP | Gravity.RIGHT));
+    }
+    c.addView(icon, new LinearLayout.LayoutParams(dp(46), dp(46)));
+    LinearLayout texts = new LinearLayout(this); texts.setOrientation(1); texts.setPadding(dp(10), 0, 0, 0);
+    LinearLayout top = new LinearLayout(this);
+    TextView title = label(String.valueOf(x.getCharSequence(Notification.EXTRA_TITLE, "")), 15, -1, true);
+    title.setMaxLines(1); title.setEllipsize(TextUtils.TruncateAt.END);
+    top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    top.addView(label(DateUtils.getRelativeTimeSpanString(n.getPostTime(), System.currentTimeMillis(), 60000, DateUtils.FORMAT_ABBREV_RELATIVE).toString(), 12, 0x99FFFFFF, false));
+    texts.addView(top);
+    TextView body = label(String.valueOf(x.getCharSequence(Notification.EXTRA_TEXT, "")), 15, 0xF2FFFFFF, false);
+    body.setMaxLines(2); body.setEllipsize(TextUtils.TruncateAt.END);
+    texts.addView(body);
+    c.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+    jelly(c);
+    c.setOnClickListener(v -> {
+      if (stacked) { open = pkg; fill(); return; }
+      try { if (n.getNotification().contentIntent != null) n.getNotification().contentIntent.send(); close(); }
+      catch (Exception e) {}
+    });
+    add(c);
+    if (stacked) for (int i = 1; i <= Math.min(2, count - 1); i++) {
+      View layer = new View(this); layer.setBackground(glass(0x44505068, 10));
+      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(9));
+      p.setMargins(dp(14 * i), -dp(10), dp(14 * i), dp(10));
+      box.addView(layer, p);
     }
   }
 }
