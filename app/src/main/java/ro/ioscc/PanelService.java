@@ -37,7 +37,7 @@ public class PanelService extends AccessibilityService {
   @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
   @Override public void onInterrupt() {}
   @Override public boolean onUnbind(Intent i) {
-    Sh.systemPanel(false); close();
+    Sh.systemPanel(false); closeNow();
     for (View v : edges) wm.removeView(v);
     edges.clear(); me = null; return false;
   }
@@ -55,18 +55,68 @@ public class PanelService extends AccessibilityService {
 
   void edge(int side, boolean isNotif) {
     View v = new View(this);
-    WindowManager.LayoutParams p = params(getResources().getDisplayMetrics().widthPixels / 2, dp(36));
+    WindowManager.LayoutParams p = params(getResources().getDisplayMetrics().widthPixels * 3 / 10, dp(36));
     p.gravity = Gravity.TOP | side;
     final float[] y = new float[1];
+    final boolean[] mine = new boolean[1];
     v.setOnTouchListener((x, e) -> {
-      if (e.getAction() == MotionEvent.ACTION_DOWN) y[0] = e.getRawY();
-      else if (e.getRawY() - y[0] > dp(30) && panel == null) show(isNotif);
+      int a = e.getActionMasked();
+      float dy = e.getRawY() - y[0], h0 = getResources().getDisplayMetrics().heightPixels;
+      if (a == 0) { y[0] = e.getRawY(); mine[0] = false; }
+      else if (a == 2) {
+        if (!mine[0] && dy > dp(12) && panel == null && !busy) { mine[0] = dragging = true; want = 0; end = 1; show(isNotif); }
+        if (mine[0]) { want = Math.max(0, Math.min(1, dy / (h0 * .4f))); progress(want); }
+      } else if (mine[0]) settle(want > .3f ? 1 : 0);
       return true;
     });
     wm.addView(v, p); edges.add(v);
   }
 
-  boolean busy;
+  boolean busy, dragging;
+  float prog, want, end;
+  View bgView, dimView, content;
+  android.animation.ValueAnimator anim;
+
+  void progress(float p) {
+    if (panel == null || content == null) return;
+    prog = p;
+    if (bgView != null) {
+      bgView.setAlpha(Math.min(1, p * 2));
+      float r = Math.max(1, 90 * p);
+      ((View) bgView).setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP));
+    } else {
+      WindowManager.LayoutParams lp = (WindowManager.LayoutParams) panel.getLayoutParams();
+      lp.setBlurBehindRadius((int) (dp(45) * p)); wm.updateViewLayout(panel, lp);
+    }
+    dimView.setAlpha(p);
+    content.setAlpha(Math.min(1, p * 1.3f));
+    content.setTranslationY(-(1 - p) * dp(220));
+    content.setScaleX(.92f + .08f * p); content.setScaleY(.92f + .08f * p);
+  }
+  void settle(float to) {
+    dragging = false; end = to;
+    if (panel == null) return;
+    if (anim != null) anim.cancel();
+    View mine = panel;
+    anim = android.animation.ValueAnimator.ofFloat(prog, to);
+    anim.setDuration(to == 1 ? 260 : 200);
+    anim.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+    anim.addUpdateListener(a -> progress((float) a.getAnimatedValue()));
+    anim.addListener(new android.animation.AnimatorListenerAdapter() {
+      boolean cancelled;
+      @Override public void onAnimationCancel(android.animation.Animator a) { cancelled = true; }
+      @Override public void onAnimationEnd(android.animation.Animator a) { if (!cancelled && to == 0 && panel == mine) closeNow(); }
+    });
+    anim.start();
+  }
+  void bounce() {
+    ViewGroup g = content instanceof Pages ? (ViewGroup) content : box;
+    for (int i = 0; i < g.getChildCount(); i++) {
+      View c = g.getChildAt(i);
+      c.setScaleX(.8f); c.setScaleY(.8f);
+      h.postDelayed(() -> { spring(c, DynamicAnimation.SCALE_X, 1); spring(c, DynamicAnimation.SCALE_Y, 1); }, 40 + i * 9L);
+    }
+  }
   void show(boolean isNotif) {
     if (busy) return;
     busy = true;
@@ -82,28 +132,32 @@ public class PanelService extends AccessibilityService {
   }
 
   void open(boolean isNotif, Bitmap shot) {
-    busy = false; notif = isNotif; open = null;
+    busy = false; notif = isNotif; open = null; bgView = null; prog = 0;
     panel = new FrameLayout(this);
     if (shot != null) {
       ImageView bg = new ImageView(this);
       bg.setImageBitmap(shot); bg.setScaleType(ImageView.ScaleType.FIT_XY);
       bg.setRenderEffect(RenderEffect.createBlurEffect(90, 90, Shader.TileMode.CLAMP));
       panel.addView(bg, new FrameLayout.LayoutParams(-1, -1));
+      bgView = bg;
     }
-    View dim = new View(this); dim.setBackgroundColor(0x66000000);
+    View dim = new View(this); dim.setBackgroundColor(0x66000000); dimView = dim;
     panel.addView(dim, new FrameLayout.LayoutParams(-1, -1));
     if (!notif) {
-      panel.addView(new Pages(this), new FrameLayout.LayoutParams(-1, -1));
+      content = new Pages(this);
+      panel.addView(content, new FrameLayout.LayoutParams(-1, -1));
       WindowManager.LayoutParams wp = params(-1, -1);
       if (shot == null) { wp.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND; wp.setBlurBehindRadius(dp(45)); }
       wm.addView(panel, wp);
+      start();
       return;
     }
     ScrollView s = new ScrollView(this) {
       float y; boolean atEnd;
       @Override public boolean dispatchTouchEvent(MotionEvent e) {
         if (e.getAction() == 0) { y = e.getRawY(); atEnd = !canScrollVertically(1); }
-        if (e.getAction() == 1 && atEnd && y - e.getRawY() > dp(90)) { PanelService.this.close(); return true; }
+        if (atEnd && e.getAction() == 2 && y - e.getRawY() > dp(20)) progress(Math.max(0, 1 - (y - e.getRawY()) / dp(500)));
+        if (atEnd && (e.getAction() == 1 || e.getAction() == 3) && prog < 1) settle(prog < .8f ? 0 : 1);
         return super.dispatchTouchEvent(e);
       }
     };
@@ -111,31 +165,19 @@ public class PanelService extends AccessibilityService {
     box = new LinearLayout(this); box.setOrientation(1); box.setPadding(dp(14), dp(8), dp(14), dp(20));
     s.addView(box);
     FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-1, -1);
-    sp.topMargin = dp(48); sp.bottomMargin = notif ? dp(110) : 0;
+    sp.topMargin = dp(48); sp.bottomMargin = 0;
     panel.addView(s, sp);
-    if (notif) {
-      round("\uD83D\uDD26", Gravity.LEFT, () -> {
-        try { torch = !torch; getSystemService(CameraManager.class).setTorchMode("0", torch); }
-        catch (CameraAccessException e) { torch = false; }
-      });
-      round("\uD83D\uDCF7", Gravity.RIGHT, () -> {
-        close();
-        startActivity(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      });
-    }
-    if (notif) {
-      TextView f = label("\u263E  Focus", 14, -1, true);
-      f.setGravity(Gravity.CENTER); f.setBackground(glass(0x55303040, 20)); jelly(f);
-      f.setOnClickListener(v -> Sh.run("cmd notification set_dnd " + (Settings.Global.getInt(getContentResolver(), "zen_mode", 0) == 0 ? "on" : "off")));
-      FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(100), dp(40), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-      fp.bottomMargin = dp(48); panel.addView(f, fp);
-    }
+    content = s;
     WindowManager.LayoutParams p = params(-1, -1);
     if (shot == null) { p.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND; p.setBlurBehindRadius(dp(30)); }
     wm.addView(panel, p);
     fill();
-    box.setTranslationY(-dp(200));
-    spring(box, DynamicAnimation.TRANSLATION_Y, 0);
+    start();
+  }
+  void start() {
+    progress(dragging ? want : 0);
+    bounce();
+    if (!dragging) settle(end);
   }
 
   GradientDrawable glass(int color, float radius) {
@@ -144,10 +186,18 @@ public class PanelService extends AccessibilityService {
     return g;
   }
   void jelly(View v) {
+    final float[] at = new float[2];
     v.setOnTouchListener((x, e) -> {
-      int a = e.getAction();
-      if (a == 0) { spring(x, DynamicAnimation.SCALE_X, 1.06f); spring(x, DynamicAnimation.SCALE_Y, 0.95f); }
-      if (a == 1 || a == 3) { spring(x, DynamicAnimation.SCALE_X, 1); spring(x, DynamicAnimation.SCALE_Y, 1); }
+      int a = e.getActionMasked();
+      if (a == 0) { at[0] = e.getRawX(); at[1] = e.getRawY(); spring(x, DynamicAnimation.SCALE_X, 1.09f); spring(x, DynamicAnimation.SCALE_Y, 1.09f); }
+      else if (a == 2) {
+        float dx = Math.max(-1, Math.min(1, (e.getRawX() - at[0]) / dp(120))), dy = Math.max(-1, Math.min(1, (e.getRawY() - at[1]) / dp(120)));
+        x.setTranslationX(dx * dp(10)); x.setTranslationY(dy * dp(10));
+        x.setScaleX(1.09f + Math.abs(dx) * .08f - Math.abs(dy) * .04f); x.setScaleY(1.09f + Math.abs(dy) * .08f - Math.abs(dx) * .04f);
+      } else {
+        spring(x, DynamicAnimation.SCALE_X, 1); spring(x, DynamicAnimation.SCALE_Y, 1);
+        spring(x, DynamicAnimation.TRANSLATION_X, 0); spring(x, DynamicAnimation.TRANSLATION_Y, 0);
+      }
       return false;
     });
   }
@@ -169,7 +219,8 @@ public class PanelService extends AccessibilityService {
     panel.addView(circle(text, 56, r), p);
   }
 
-  void close() { if (panel != null) { wm.removeView(panel); panel = null; } }
+  void close() { settle(0); }
+  void closeNow() { if (panel != null) { wm.removeView(panel); panel = null; content = null; } }
 
   void spring(View v, DynamicAnimation.ViewProperty prop, float to) {
     SpringAnimation a = new SpringAnimation(v, prop, to);

@@ -68,6 +68,10 @@ class Pages extends FrameLayout {
     if (!Sh.run(cmd)) Toast.makeText(s, "Shizuku nu este activ", 0).show();
     postDelayed(this::draw, 700);
   }
+  void popup(boolean wifi) { s.panel.addView(new Popup(s, this, wifi), new LayoutParams(-1, -1)); }
+  void toggle(float x, float y, Runnable r) {
+    View v = at(new View(s), x, y, 32, 32); v.setOnClickListener(a -> r.run());
+  }
   void launch(String pkg) {
     Intent i = s.getPackageManager().getLaunchIntentForPackage(pkg);
     if (i == null) { Toast.makeText(s, "Aplicația nu este instalată", 0).show(); return; }
@@ -90,8 +94,10 @@ class Pages extends FrameLayout {
     int ring = am.getRingerMode();
     icon(plane ? R.drawable.i_plane : ring == 0 ? R.drawable.i_mute : ring == 1 ? R.drawable.i_vib : R.drawable.i_bell, 27, 64, 11, -1, null);
 
-    tile(18, 86, R.drawable.i_wifi, "Wi-Fi", state(wifi), wifi, blue, () -> shell("svc wifi " + (wifi ? "disable" : "enable")));
-    tile(118, 86, R.drawable.i_bt, "Bluetooth", state(bt), bt, blue, () -> shell("svc bluetooth " + (bt ? "disable" : "enable")));
+    tile(18, 86, R.drawable.i_wifi, "Wi-Fi", state(wifi), wifi, blue, () -> popup(true));
+    toggle(22, 91, () -> shell("svc wifi " + (wifi ? "disable" : "enable")));
+    tile(118, 86, R.drawable.i_bt, "Bluetooth", state(bt), bt, blue, () -> popup(false));
+    toggle(122, 91, () -> shell("svc bluetooth " + (bt ? "disable" : "enable")));
     tile(18, 137, R.drawable.i_plane, "Airplane\nMode", state(plane), plane, orange, () -> shell("cmd connectivity airplane-mode " + (plane ? "disable" : "enable")));
     tile(118, 137, R.drawable.i_cell, "Cellular Data", state(data), data, 0xFF34C759, () -> shell("svc data " + (data ? "disable" : "enable")));
     tile(18, 187, R.drawable.i_moon, "Focus  \u21D5", null, dnd, 0xFF5E5CE6, () -> shell("cmd notification set_dnd " + (dnd ? "off" : "on")));
@@ -214,11 +220,16 @@ class Pages extends FrameLayout {
     return e.getAction() == 2 && Math.abs(e.getRawY() - downY) > 20 * u;
   }
   @Override public boolean onTouchEvent(MotionEvent e) {
-    if (e.getAction() == 0) downY = e.getRawY();
-    if (e.getAction() == 1) {
-      float dy = e.getRawY() - downY;
-      if (dy > 30 * u) go(1);
-      else if (dy < -30 * u) { if (page == 1) go(0); else s.close(); }
+    int a = e.getActionMasked();
+    if (a == 0) { downY = e.getRawY(); return true; }
+    float dy = e.getRawY() - downY, h = getResources().getDisplayMetrics().heightPixels;
+    boolean fromBottom = downY > h * .82f;
+    if (a == 2 && page == 0 && !fromBottom && dy < 0) s.progress(Math.max(0, 1 + dy / (h * .5f)));
+    if (a == 1 || a == 3) {
+      if (page == 1) { if (Math.abs(dy) > 30 * u) go(0); }
+      else if (dy > 30 * u || (fromBottom && dy < -30 * u)) { s.settle(1); go(1); }
+      else if (s.prog < .82f) s.close();
+      else s.settle(1);
     }
     return true;
   }
