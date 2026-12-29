@@ -47,7 +47,7 @@ public class PanelService extends AccessibilityService {
   WindowManager.LayoutParams params(int w, int ht) {
     WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, ht,
       WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
       PixelFormat.TRANSLUCENT);
     p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
     return p;
@@ -62,9 +62,11 @@ public class PanelService extends AccessibilityService {
     v.setOnTouchListener((x, e) -> {
       int a = e.getActionMasked();
       float dy = e.getRawY() - y[0], h0 = getResources().getDisplayMetrics().heightPixels;
+      android.content.SharedPreferences pr = getSharedPreferences("s", 0);
+      if (!pr.getBoolean("lock", true) && getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) return true;
       if (a == 0) { y[0] = e.getRawY(); mine[0] = false; }
       else if (a == 2) {
-        if (!mine[0] && dy > dp(12) && panel == null && !busy) { mine[0] = dragging = true; want = 0; end = 1; show(isNotif); }
+        if (!mine[0] && dy > dp(12) && panel == null && !busy) { mine[0] = dragging = true; want = 0; end = 1; show(!pr.getBoolean("cc", true) || (pr.getBoolean("nc", true) && isNotif)); }
         if (mine[0]) { want = Math.max(0, Math.min(1, dy / (h0 * .4f))); progress(want); }
       } else if (mine[0]) settle(want > .3f ? 1 : 0);
       return true;
